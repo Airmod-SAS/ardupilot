@@ -126,6 +126,12 @@ static const uint32_t flash_memmap[STM32_FLASH_NPAGES] = { KB(32), KB(32), KB(32
 #define STM32_FLASH_NPAGES (BOARD_FLASH_SIZE / 8)
 #define STM32_FLASH_NBANKS (BOARD_FLASH_SIZE/1024)
 #define STM32_FLASH_FIXED_PAGE_SIZE 8
+#elif defined(STM32H5)
+// 8k sectors, in two banks of half the flash each
+#define STM32_FLASH_NPAGES (BOARD_FLASH_SIZE / 8)
+#define STM32_FLASH_NBANKS 2
+#define STM32_FLASH_FIXED_PAGE_SIZE 8
+#define STM32_FLASH_FIXED_PAGE_PER_BANK (STM32_FLASH_NPAGES / 2)
 #elif defined(STM32H7)
 #define STM32_FLASH_NPAGES  (BOARD_FLASH_SIZE / 128)
 #define STM32_FLASH_FIXED_PAGE_SIZE 128
@@ -152,8 +158,8 @@ static const uint32_t flash_memmap[STM32_FLASH_NPAGES] = { KB(32), KB(32), KB(32
 #error "Unsupported processor for flash.c"
 #endif
 
-// for now all multi-bank MCUs have 1MByte banks
-#ifdef STM32_FLASH_FIXED_PAGE_SIZE
+// for now all other multi-bank MCUs have 1MByte banks
+#if defined(STM32_FLASH_FIXED_PAGE_SIZE) && !defined(STM32_FLASH_FIXED_PAGE_PER_BANK)
 #define STM32_FLASH_FIXED_PAGE_PER_BANK (1024 / STM32_FLASH_FIXED_PAGE_SIZE)
 #endif
 
@@ -231,6 +237,10 @@ static void stm32_flash_wait_idle(void)
             ) {
         // nop
     }
+#elif defined(STM32H5)
+    while (FLASH->NSSR & (FLASH_SR_BSY|FLASH_SR_WBNE|FLASH_SR_DBNE)) {
+        // nop
+    }
 #else
 	while (FLASH->SR & FLASH_SR_BSY) {
         // nop
@@ -245,6 +255,9 @@ static void stm32_flash_clear_errors(void)
 #if STM32_FLASH_NBANKS > 1
     FLASH->CCR2 = ~0;
 #endif
+#elif defined(STM32H5)
+    FLASH->NSCCR = FLASH_CCR_CLR_EOP | FLASH_CCR_CLR_WRPERR | FLASH_CCR_CLR_PGSERR |
+                   FLASH_CCR_CLR_STRBERR | FLASH_CCR_CLR_INCERR | FLASH_CCR_CLR_OPTCHANGEERR;
 #elif defined (STM32L4PLUS)
     FLASH->SR = 0x0000C3FBU;
 #else
@@ -272,6 +285,12 @@ static void stm32_flash_unlock(void)
         FLASH->KEYR2 = FLASH_KEY2;
     }
 #endif
+#elif defined(STM32H5)
+    if (FLASH->NSCR & FLASH_CR_LOCK) {
+        /* Unlock sequence */
+        FLASH->NSKEYR = FLASH_KEY1;
+        FLASH->NSKEYR = FLASH_KEY2;
+    }
 #else
     if (FLASH->CR & FLASH_CR_LOCK) {
         /* Unlock sequence */
@@ -305,6 +324,9 @@ void stm32_flash_lock(void)
 #if STM32_FLASH_NBANKS > 1
     FLASH->CR2 |= FLASH_CR_LOCK;
 #endif
+#elif defined(STM32H5)
+    stm32_flash_wait_idle();
+    FLASH->NSCR |= FLASH_CR_LOCK;
 #else
     stm32_flash_wait_idle();
     FLASH->CR |= FLASH_CR_LOCK;
@@ -317,6 +339,32 @@ void stm32_flash_lock(void)
     FLASH->ACR |= FLASH_ACR_DCEN;
 #endif
 }
+
+#if defined(STM32H5)
+/*
+  the H5 ICACHE also caches data reads from flash, so it must be
+  invalidated after an erase or a write for reads to see the new contents
+ */
+/*
+  with the SWAP_BANK option bit set, the mapping between addresses and
+  the bank selected by BKSEL has not been verified, so refuse to erase
+  or write rather than risk erasing the running firmware
+ */
+static bool stm32h5_bank_swapped(void)
+{
+    return (FLASH->OPTSR_CUR & FLASH_OPTSR_SWAP_BANK) != 0;
+}
+
+static void stm32h5_icache_invalidate(void)
+{
+    if (ICACHE->CR & ICACHE_CR_EN) {
+        ICACHE->CR |= ICACHE_CR_CACHEINV;
+        while (ICACHE->SR & ICACHE_SR_BUSYF) {
+            // nop
+        }
+    }
+}
+#endif
 
 #if (defined(STM32H7) && HAL_FLASH_PROTECTION) || defined(HAL_FLASH_SET_NRST_MODE)
 static void stm32_flash_wait_opt_idle(void)
@@ -521,6 +569,11 @@ bool stm32_flash_erasepage(uint32_t page)
     if (page >= STM32_FLASH_NPAGES) {
         return false;
     }
+#if defined(STM32H5)
+    if (stm32h5_bank_swapped()) {
+        return false;
+    }
+#endif
 
 #ifndef HAL_BOOTLOADER_BUILD
     last_erase_ms = hrt_millis32();
@@ -568,6 +621,11 @@ bool stm32_flash_erasepage(uint32_t page)
         while (FLASH->SR2 & FLASH_SR_QW) ;
     }
 #endif
+#elif defined(STM32H5)
+    const uint32_t bank = page / STM32_FLASH_FIXED_PAGE_PER_BANK;
+    FLASH->NSCR = ((page % STM32_FLASH_FIXED_PAGE_PER_BANK) << FLASH_CR_SNB_Pos) | FLASH_CR_SER |
+                  (bank ? FLASH_CR_BKSEL : 0U);
+    FLASH->NSCR |= FLASH_CR_START;
 #elif defined(STM32F1) || defined(STM32F3)
     FLASH->CR = FLASH_CR_PER;
     FLASH->AR = stm32_flash_getpageaddr(page);
@@ -610,6 +668,12 @@ bool stm32_flash_erasepage(uint32_t page)
 #endif
 
     stm32_flash_wait_idle();
+
+#if defined(STM32H5)
+    // SER must not stay set for a later programming operation
+    FLASH->NSCR &= ~(FLASH_CR_SER | FLASH_CR_SNB_Msk | FLASH_CR_BKSEL);
+    stm32h5_icache_invalidate();
+#endif
 
     stm32_cacheBufferInvalidate((void*)stm32_flash_getpageaddr(page), stm32_flash_getpagesize(page));
 
@@ -969,6 +1033,88 @@ failed:
 }
 #endif // STM32G4
 
+#if defined(STM32H5)
+/*
+  the H5 programs 128 bit quad-words with ECC. A quad-word must only be
+  programmed once after an erase
+ */
+static bool stm32_flash_write_h5(uint32_t addr, const void *buf, uint32_t count)
+{
+    const uint8_t *b = (const uint8_t *)buf;
+
+    if ((count & 0xF) || (addr & 0xF)) {
+        // only allow 128 bit aligned writes
+        _flash_fail_line = __LINE__;
+        return false;
+    }
+
+    if ((addr+count) > STM32_FLASH_BASE+STM32_FLASH_SIZE) {
+        _flash_fail_line = __LINE__;
+        return false;
+    }
+
+    if (stm32h5_bank_swapped()) {
+        _flash_fail_line = __LINE__;
+        return false;
+    }
+
+    stm32_flash_unlock();
+    bool success = true;
+
+    while (count >= 16) {
+        // if the bytes already match then skip this quad-word
+        if (memcmp((void*)addr, b, 16) != 0) {
+            // writing to a quad-word that is not erased corrupts it
+            for (uint8_t i=0; i<4; i++) {
+                if (getreg32(addr + i*4) != 0xFFFFFFFF) {
+                    _flash_fail_line = __LINE__;
+                    _flash_fail_addr = addr;
+                    success = false;
+                    goto failed;
+                }
+            }
+
+            uint32_t v[4];
+            memcpy(v, b, sizeof(v));
+
+#if STM32_FLASH_DISABLE_ISR
+            syssts_t sts = chSysGetStatusAndLockX();
+#endif
+            stm32_flash_wait_idle();
+            stm32_flash_clear_errors();
+            FLASH->NSCR |= FLASH_CR_PG;
+            for (uint8_t i=0; i<4; i++) {
+                putreg32(v[i], addr + i*4);
+            }
+            __DSB();
+            stm32_flash_wait_idle();
+            const uint32_t sr = FLASH->NSSR;
+            FLASH->NSCR &= ~FLASH_CR_PG;
+            stm32h5_icache_invalidate();
+#if STM32_FLASH_DISABLE_ISR
+            chSysRestoreStatusX(sts);
+#endif
+
+            if ((sr & (FLASH_SR_WRPERR | FLASH_SR_PGSERR | FLASH_SR_STRBERR | FLASH_SR_INCERR)) ||
+                memcmp((void*)addr, b, 16) != 0) {
+                _flash_fail_line = __LINE__;
+                _flash_fail_addr = addr;
+                success = false;
+                goto failed;
+            }
+        }
+
+        addr += 16;
+        count -= 16;
+        b += 16;
+    }
+
+failed:
+    stm32_flash_lock();
+    return success;
+}
+#endif // STM32H5
+
 bool stm32_flash_write(uint32_t addr, const void *buf, uint32_t count)
 {
 #if defined(STM32F1) || defined(STM32F3)
@@ -977,6 +1123,8 @@ bool stm32_flash_write(uint32_t addr, const void *buf, uint32_t count)
     return stm32_flash_write_f4f7(addr, buf, count);
 #elif defined(STM32H7)
     return stm32_flash_write_h7(addr, buf, count);
+#elif defined(STM32H5)
+    return stm32_flash_write_h5(addr, buf, count);
 #elif defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS) 
     return stm32_flash_write_g4(addr, buf, count);
 #else
