@@ -1,5 +1,20 @@
 # ArduPilot Project
 
+> **AIRDRONE FC-1H562 branch (Airmod)** - not an official ArduPilot repository.
+>
+> `AirdroneFC1H562-master` is ArduPilot `master` with STM32H5 support and the
+> `AirdroneFC1H562` board ([board README](libraries/AP_HAL_ChibiOS/hwdef/AirdroneFC1H562/README.md)).
+> These changes are being proposed to ArduPilot.
+>
+> This branch is **rebased regularly on ArduPilot `master` and force-pushed**:
+> expect to rebase any work based on it. The versions to use are the
+> `AirdroneFC1H562-*` [releases](https://github.com/Airmod-SAS/ardupilot/releases),
+> whose tags never move.
+>
+> ChibiOS comes from [Airmod-SAS/ChibiOS](https://github.com/Airmod-SAS/ChibiOS)
+> (branch `airdrone-h5-master`): clone with `--recurse-submodules`, or run
+> `git submodule update --init --recursive` after each update of this branch.
+
 [![Discord](https://img.shields.io/discord/674039678562861068.svg)](https://ardupilot.org/discord)
 
 [![Test Copter](https://github.com/ArduPilot/ardupilot/workflows/test%20copter/badge.svg?branch=master)](https://github.com/ArduPilot/ardupilot/actions/workflows/test_sitl_copter.yml) [![Test Plane](https://github.com/ArduPilot/ardupilot/workflows/test%20plane/badge.svg?branch=master)](https://github.com/ArduPilot/ardupilot/actions/workflows/test_sitl_plane.yml) [![Test Rover](https://github.com/ArduPilot/ardupilot/workflows/test%20rover/badge.svg?branch=master)](https://github.com/ArduPilot/ardupilot/actions/workflows/test_sitl_rover.yml) [![Test Sub](https://github.com/ArduPilot/ardupilot/workflows/test%20sub/badge.svg?branch=master)](https://github.com/ArduPilot/ardupilot/actions/workflows/test_sitl_sub.yml) [![Test Tracker](https://github.com/ArduPilot/ardupilot/workflows/test%20tracker/badge.svg?branch=master)](https://github.com/ArduPilot/ardupilot/actions/workflows/test_sitl_tracker.yml)
