@@ -400,11 +400,11 @@ void RCOutput::set_freq_group(pwm_group &group)
     // are using. If we don't do this we'll hit an assert in
     // the ChibiOS PWM driver on some timers
     PWMDriver *pwmp = group.pwm_drv;
-    uint32_t psc = (pwmp->clock / pwmp->config->frequency) - 1;
-    while ((psc > 0xFFFF || ((psc + 1) * pwmp->config->frequency) != pwmp->clock) &&
+    uint32_t psc = (pwmp->clock / group.pwm_cfg.frequency) - 1;
+    while ((psc > 0xFFFF || ((psc + 1) * group.pwm_cfg.frequency) != pwmp->clock) &&
            group.pwm_cfg.frequency > 1000000) {
         group.pwm_cfg.frequency /= 2;
-        psc = (pwmp->clock / pwmp->config->frequency) - 1;
+        psc = (pwmp->clock / group.pwm_cfg.frequency) - 1;
     }
 
     if (group.current_mode == MODE_PWM_ONESHOT ||
