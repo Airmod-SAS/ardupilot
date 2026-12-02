@@ -1,0 +1,38 @@
+# hw definition file for the AIRDRONE FC-1H562 flight controller (Airmod PCBA-034) bootloader
+
+MCU STM32H5xx STM32H562xx
+
+# provisional board ID, to be reserved upstream in board_types.txt
+APJ_BOARD_ID 9562
+
+# 8MHz crystal Y1
+OSCILLATOR_HZ 8000000
+
+FLASH_SIZE_KB 2048
+
+# bootloader starts at zero offset
+FLASH_RESERVE_START_KB 0
+
+# the location where the bootloader will put the firmware. The bootloader
+# needs about 14k, 64k leaves room for more bootloader features without
+# moving the firmware. The parameter sectors at the end of the flash are
+# not erased (STORAGE_FLASH_PAGE from hwdef.dat)
+FLASH_BOOTLOADER_LOAD_KB 64
+
+# USB only
+SERIAL_ORDER OTG1
+
+PA11 OTG_FS_DM OTG1
+PA12 OTG_FS_DP OTG1
+
+PA13 JTMS-SWDIO SWD
+PA14 JTCK-SWCLK SWD
+
+# status LED D6 (blue), active low
+PC13 LED_BOOTLOADER OUTPUT HIGH
+define HAL_LED_ON 0
+
+# keep the SPI chip selects high
+PA4 IMU1_CS CS
+PB12 OSD_CS CS
+PC14 SDCARD_CS CS
