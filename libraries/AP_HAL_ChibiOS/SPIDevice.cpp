@@ -31,7 +31,7 @@ using namespace ChibiOS;
 extern const AP_HAL::HAL& hal;
 
 // SPI mode numbers
-#if defined(STM32H7)
+#if defined(STM32H7) || defined(STM32H5)
 #define SPIDEV_MODE0    0
 #define SPIDEV_MODE1    SPI_CFG2_CPHA
 #define SPIDEV_MODE2    SPI_CFG2_CPOL
@@ -149,7 +149,7 @@ void SPIDevice::get_crashdump_config(bool high_speed, uint32_t &config1,
                                      uint32_t &config2) const
 {
     const uint32_t frequency_config = high_speed ? freq_flag_high : freq_flag_low;
-#if defined(STM32H7)
+#if defined(STM32H7) || defined(STM32H5)
     config1 = frequency_config;
     config2 = device_desc.mode;
 #else
@@ -296,7 +296,7 @@ uint32_t SPIDevice::derive_freq_flag_bus(uint8_t busid, uint32_t _frequency)
     // assuming the bitrate bits are consecutive in the CR1 register,
     // we can just multiply by BR_0 to get the right bits for the desired
     // scaling
-#if defined(STM32H7)
+#if defined(STM32H7) || defined(STM32H5)
     return (i * SPI_CFG1_MBR_0) | SPI_CFG1_DSIZE_VALUE(7); // 8 bit transfers
 #else
     return i * SPI_CR1_BR_0;
@@ -485,9 +485,10 @@ bool SPIDevice::acquire_bus(bool set, bool skip_cs)
         bus.spicfg.ssport = PAL_PORT(device_desc.pal_line);
         bus.spicfg.sspad = PAL_PAD(device_desc.pal_line);
         bus.spicfg.end_cb = nullptr;
-#if defined(STM32H7)
+#if defined(STM32H7) || defined(STM32H5)
         bus.spicfg.cfg1 = freq_flag;
         bus.spicfg.cfg2 = device_desc.mode;
+#if defined(STM32H7)
         if (bus.spicfg.dummytx == nullptr) {
             bus.spicfg.dummytx = (uint32_t *)malloc_dma(4);
             memset(bus.spicfg.dummytx, 0xFF, 4);
@@ -495,6 +496,7 @@ bool SPIDevice::acquire_bus(bool set, bool skip_cs)
         if (bus.spicfg.dummyrx == nullptr) {
             bus.spicfg.dummyrx = (uint32_t *)malloc_dma(4);
         }
+#endif
 #else
         bus.spicfg.cr1 = (uint16_t)(freq_flag | device_desc.mode);
         bus.spicfg.cr2 = 0;
@@ -606,7 +608,7 @@ void SPIDevice::test_clock_freq(void)
         SPIConfig spicfg {};
         const uint32_t target_freq = 2000000UL;
         // use a clock divisor of 256 for maximum resolution
-#if defined(STM32H7)
+#if defined(STM32H7) || defined(STM32H5)
         spicfg.cfg1 = derive_freq_flag_bus(spi_devices[i].busid, target_freq);
 #else
         spicfg.cr1 = derive_freq_flag_bus(spi_devices[i].busid, target_freq);
