@@ -419,6 +419,20 @@ void UARTDriver::_begin(uint32_t b, uint16_t rxS, uint16_t txS)
             if (!_device_initialised) {
                 if (rx_dma_enabled) {
                     osalDbgAssert(rxdma == nullptr, "double DMA allocation");
+#if defined(STM32H5)
+                    // GPDMA: the stream ID is the channel index, the
+                    // peripheral and request are set in dma_rx_enable()
+                    chSysLock();
+                    rxdma = dma3ChannelAllocI(STM32_DMA3_MASK_STREAM(sdef.dma_rx_stream_id),
+                                              12,  //IRQ Priority
+                                              (stm32_dma3isr_t)rxbuff_full_irq,
+                                              (void *)this);
+                    osalDbgAssert(rxdma, "stream alloc failed");
+                    chSysUnlock();
+                    if (rxdma == nullptr) {
+                        rx_dma_enabled = false;
+                    }
+#else
                     chSysLock();
                     rxdma = dmaStreamAllocI(sdef.dma_rx_stream_id,
                                             12,  //IRQ Priority
@@ -434,6 +448,7 @@ void UARTDriver::_begin(uint32_t b, uint16_t rxS, uint16_t txS)
 #if STM32_DMA_SUPPORTS_DMAMUX
                     dmaSetRequestSource(rxdma, sdef.dma_rx_channel_id);
 #endif
+#endif // STM32H5
                 }
                 _device_initialised = true;
             }
@@ -500,7 +515,11 @@ void UARTDriver::_begin(uint32_t b, uint16_t rxS, uint16_t txS)
                 ((SerialDriver*)sdef.serial)->usart->CR1 &= ~USART_CR1_RXNEIE;
                 // Start DMA
                 if (!was_initialised) {
+#if defined(STM32H5)
+                    (void)dma3ChannelDisable(rxdma);
+#else
                     dmaStreamDisable(rxdma);
+#endif
                     dma_rx_enable();
                 }
             }
@@ -548,6 +567,16 @@ void UARTDriver::dma_tx_allocate(Shared_DMA *ctx)
         return;
     }
     chSysLock();
+#if defined(STM32H5)
+    // GPDMA: the stream ID is the channel index, the peripheral and
+    // request are set for each transfer in write_pending_bytes_DMA()
+    txdma = dma3ChannelAllocI(STM32_DMA3_MASK_STREAM(sdef.dma_tx_stream_id),
+                              12,  //IRQ Priority
+                              (stm32_dma3isr_t)tx_complete,
+                              (void *)this);
+    osalDbgAssert(txdma, "stream alloc failed");
+    chSysUnlock();
+#else
     txdma = dmaStreamAllocI(sdef.dma_tx_stream_id,
                             12,  //IRQ Priority
                             (stm32_dmaisr_t)tx_complete,
@@ -562,12 +591,31 @@ void UARTDriver::dma_tx_allocate(Shared_DMA *ctx)
 #if STM32_DMA_SUPPORTS_DMAMUX
     dmaSetRequestSource(txdma, sdef.dma_tx_channel_id);
 #endif
+#endif // STM32H5
 #endif // HAL_USE_SERIAL
 }
 
 #ifndef HAL_UART_NODMA
 void UARTDriver::dma_rx_enable(void)
 {
+#if defined(STM32H5)
+    rx_bounce_idx ^= 1;
+    dma3ChannelSetSource(rxdma, &((SerialDriver*)sdef.serial)->usart->RDR);
+    dma3ChannelSetDestination(rxdma, rx_bounce_buf[rx_bounce_idx]);
+    // the GPDMA block size is in bytes
+    dma3ChannelSetTransactionSize(rxdma, RX_BOUNCE_BUFSIZE);
+    // the suspend interrupt stands for the stream disable done by
+    // rx_irq_cb() on the other MCUs
+    dma3ChannelSetMode(rxdma,
+                       STM32_DMA3_CCR_PRIO(0) | STM32_DMA3_CCR_TCIE | STM32_DMA3_CCR_SUSPIE |
+                       STM32_DMA3_CCR_DTEIE | STM32_DMA3_CCR_ULEIE | STM32_DMA3_CCR_USEIE,
+                       STM32_DMA3_CTR1_SDW_BYTE | STM32_DMA3_CTR1_DDW_BYTE | STM32_DMA3_CTR1_DINC |
+                       STM32_DMA3_CTR1_SAP_PER | STM32_DMA3_CTR1_DAP_MEM,
+                       // the UART, source of the transfer, raises the request
+                       STM32_DMA3_CTR2_REQSEL(sdef.dma_rx_channel_id),
+                       0U);
+    dma3ChannelEnable(rxdma);
+#else
     uint32_t dmamode = STM32_DMA_CR_DMEIE | STM32_DMA_CR_TEIE;
     dmamode |= STM32_DMA_CR_CHSEL(sdef.dma_rx_channel_id);
     dmamode |= STM32_DMA_CR_PL(0);
@@ -581,13 +629,18 @@ void UARTDriver::dma_rx_enable(void)
     dmaStreamSetMode(rxdma, dmamode | STM32_DMA_CR_DIR_P2M |
                      STM32_DMA_CR_MINC | STM32_DMA_CR_TCIE);
     dmaStreamEnable(rxdma);
+#endif // STM32H5
 }
 #endif
 
 void UARTDriver::dma_tx_deallocate(Shared_DMA *ctx)
 {
     chSysLock();
+#if defined(STM32H5)
+    dma3ChannelFreeI(txdma);
+#else
     dmaStreamFreeI(txdma);
+#endif
     txdma = nullptr;
     chSysUnlock();
 }
@@ -600,7 +653,10 @@ void UARTDriver::rx_irq_cb(void* self)
     if (!uart_drv->rx_dma_enabled) {
         return;
     }
-#if defined(STM32F7) || defined(STM32H7)
+#if defined(STM32H5)
+    // suspend the channel, triggering the DMA suspend interrupt
+    dma3ChannelSuspend(uart_drv->rxdma);
+#elif defined(STM32F7) || defined(STM32H7)
     //disable dma, triggering DMA transfer complete interrupt
     uart_drv->rxdma->stream->CR &= ~STM32_DMA_CR_EN;
 #elif defined(STM32F3) || defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS)
@@ -630,14 +686,22 @@ __RAMFUNC__ void UARTDriver::rxbuff_full_irq(void* self, uint32_t flags)
     if (!uart_drv->rx_dma_enabled) {
         return;
     }
+#if defined(STM32H5)
+    // stop the channel (suspended by rx_irq_cb() or idle after a full
+    // buffer) and get the number of bytes not received
+    uint16_t len = RX_BOUNCE_BUFSIZE - dma3ChannelDisable(uart_drv->rxdma);
+#else
     uint16_t len = RX_BOUNCE_BUFSIZE - dmaStreamGetTransactionSize(uart_drv->rxdma);
+#endif
     const uint8_t bounce_idx = uart_drv->rx_bounce_idx;
 
     // restart the DMA transfers immediately. This switches to the
     // other bounce buffer. We restart the DMA before we copy the data
     // out to minimise the time with DMA disabled, which allows us to
     // handle much higher receiver baudrates
+#if !defined(STM32H5)
     dmaStreamDisable(uart_drv->rxdma);
+#endif
     uart_drv->dma_rx_enable();
     
     if (len > 0) {
@@ -850,11 +914,19 @@ __RAMFUNC__ void UARTDriver::tx_complete(void* self, uint32_t flags)
     chSysLockFromISR();
 
     // check nothing bad happened
+#if defined(STM32H5)
+    if ((flags & STM32_DMA3_CSR_ERRORS) != 0) {
+        INTERNAL_ERROR(AP_InternalError::error_t::dma_fail);
+    }
+
+    (void)dma3ChannelDisable(uart_drv->txdma);
+#else
     if ((flags & STM32_DMA_ISR_TEIF) != 0) {
         INTERNAL_ERROR(AP_InternalError::error_t::dma_fail);
     }
 
     dmaStreamDisable(uart_drv->txdma);
+#endif
     uart_drv->_last_write_completed_us = AP_HAL::micros();
 
     chEvtSignalI(uart_drv->uart_thread_ctx, EVT_TRANSMIT_DMA_COMPLETE);
@@ -930,6 +1002,22 @@ void UARTDriver::write_pending_bytes_DMA(uint32_t n)
         }
 
         chSysLock();
+#if defined(STM32H5)
+        (void)dma3ChannelDisable(txdma);
+        dma3ChannelSetSource(txdma, tx_bounce_buf);
+        dma3ChannelSetDestination(txdma, &((SerialDriver*)sdef.serial)->usart->TDR);
+        // the GPDMA block size is in bytes
+        dma3ChannelSetTransactionSize(txdma, tx_len);
+        dma3ChannelSetMode(txdma,
+                           STM32_DMA3_CCR_PRIO(0) | STM32_DMA3_CCR_TCIE |
+                           STM32_DMA3_CCR_DTEIE | STM32_DMA3_CCR_ULEIE | STM32_DMA3_CCR_USEIE,
+                           STM32_DMA3_CTR1_SDW_BYTE | STM32_DMA3_CTR1_DDW_BYTE | STM32_DMA3_CTR1_SINC |
+                           STM32_DMA3_CTR1_SAP_MEM | STM32_DMA3_CTR1_DAP_PER,
+                           // the UART, destination of the transfer, raises the request
+                           STM32_DMA3_CTR2_REQSEL(sdef.dma_tx_channel_id) | STM32_DMA3_CTR2_DREQ,
+                           0U);
+        dma3ChannelEnable(txdma);
+#else
         dmaStreamDisable(txdma);
         stm32_cacheBufferFlush(tx_bounce_buf, tx_len);
         dmaStreamSetMemory0(txdma, tx_bounce_buf);
@@ -943,6 +1031,7 @@ void UARTDriver::write_pending_bytes_DMA(uint32_t n)
         dmaStreamSetMode(txdma, dmamode | STM32_DMA_CR_DIR_M2P |
                         STM32_DMA_CR_MINC | STM32_DMA_CR_TCIE);
         dmaStreamEnable(txdma);
+#endif // STM32H5
         uint32_t timeout_us = ((1000000UL * (tx_len+2) * 10) / _baudrate) + 500;
         // prevent very long timeouts at low baudrates which could cause another thread
         // using begin() to block
@@ -956,9 +1045,13 @@ void UARTDriver::write_pending_bytes_DMA(uint32_t n)
             chSysLock();
             // check whether DMA completion happened in the intervening time
             // first disable the stream to prevent further interrupts
+#if defined(STM32H5)
+            const uint32_t tx_size = dma3ChannelDisable(txdma);
+#else
             dmaStreamDisable(txdma);
 
             const uint32_t tx_size = dmaStreamGetTransactionSize(txdma);
+#endif
 
             if (tx_size >= tx_len) {
                 // we didn't write any of our bytes
@@ -1176,13 +1269,19 @@ void UARTDriver::_rx_timer_tick(void)
         //Check if DMA is enabled
         //if not, it might be because the DMA interrupt was silenced
         //let's handle that here so that we can continue receiving
-#if defined(STM32F3) || defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS)
+#if defined(STM32H5)
+        bool enabled = (rxdma->channel->CCR & STM32_DMA3_CCR_EN);
+#elif defined(STM32F3) || defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS)
         bool enabled = (rxdma->channel->CCR & STM32_DMA_CR_EN);
 #else
         bool enabled = (rxdma->stream->CR & STM32_DMA_CR_EN);
 #endif
         if (!enabled) {
+#if defined(STM32H5)
+            uint8_t len = RX_BOUNCE_BUFSIZE - dma3ChannelGetTransactionSize(rxdma);
+#else
             uint8_t len = RX_BOUNCE_BUFSIZE - dmaStreamGetTransactionSize(rxdma);
+#endif
             if (len != 0) {
                 const uint32_t written = _readbuf.write(rx_bounce_buf[rx_bounce_idx], len);
                 _rx_stats_bytes += len;
@@ -1195,7 +1294,11 @@ void UARTDriver::_rx_timer_tick(void)
             }
             // DMA disabled by idle interrupt never got a chance to be handled
             // we will enable it here
+#if defined(STM32H5)
+            (void)dma3ChannelDisable(rxdma);
+#else
             dmaStreamDisable(rxdma);
+#endif
             dma_rx_enable();
         }
         chSysUnlock();
@@ -1751,7 +1854,11 @@ bool UARTDriver::_set_options(uint16_t options)
         }
 #ifndef HAL_UART_NODMA
         if (rx_dma_enabled && rxdma) {
+#if defined(STM32H5)
+            (void)dma3ChannelDisable(rxdma);
+#else
             dmaStreamDisable(rxdma);
+#endif
         }
 #endif
         // force DMA off when using half-duplex as the timing may affect other devices
