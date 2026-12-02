@@ -179,6 +179,9 @@ class ChibiOSHWDef(hwdef.HWDef):
         if self.mcu_series.startswith("STM32H7") or self.mcu_series.startswith("STM32F7"):
             # default DMA off on I2C for H7, we're much better off reducing DMA sharing
             self.dma_exclude_pattern = ['I2C*']
+        elif self.mcu_series.startswith("STM32H5"):
+            # the H5 I2C driver runs without DMA
+            self.dma_exclude_pattern = ['I2C*']
 
     def get_alt_function(self, mcu, pin, function):
         '''return alternative function number for a pin'''
@@ -862,7 +865,7 @@ class ChibiOSHWDef(hwdef.HWDef):
                         256, 256, 256, 256]
             else:
                 raise Exception("Unsupported flash size %u" % self.get_config('FLASH_SIZE_KB', type=int))
-        elif mcu_type.startswith('STM32H7A'):
+        elif mcu_type.startswith('STM32H7A') or mcu_series.startswith('STM32H5'):
             return [8] * (self.get_config('FLASH_SIZE_KB', type=int)//8)
         elif mcu_series.startswith('STM32H7'):
             return [128] * (self.get_config('FLASH_SIZE_KB', type=int)//128)
@@ -1317,6 +1320,8 @@ class ChibiOSHWDef(hwdef.HWDef):
                 self.env_vars['CPU_FLAGS'].append('-DARM_MATH_CM4')
             elif cortex == 'cortex-m7':
                 self.env_vars['CPU_FLAGS'].append('-DARM_MATH_CM7')
+            elif cortex == 'cortex-m33':
+                self.env_vars['CPU_FLAGS'].append('-DARM_MATH_ARMV8MML')
 
         if not self.mcu_series.startswith("STM32F1") and not self.is_bootloader_fw():
             self.env_vars['CPU_FLAGS'].append('-u_printf_float')
@@ -1899,6 +1904,10 @@ INCLUDE common.ld
         need_uart_driver = False
         OTG2_index = None
         devlist = []
+        # the UART DMA fields are absent from SerialDef without UART DMA
+        mcu_defines = self.get_mcu_config('DEFINES', False) or {}
+        uart_dma = not (self.mcu_series.startswith("STM32F1") or 'HAL_UART_NODMA' in mcu_defines)
+        usb_dma_fields = 'false, 0, 0, false, 0, 0, ' if uart_dma else ''
         have_rts_cts = False
         have_low_noise = False
         # check if we have a UART with a low noise RX pin
@@ -1935,7 +1944,7 @@ INCLUDE common.ld
 
             if dev.startswith('OTG2'):
                 f.write(
-                    '#define HAL_%s_CONFIG {(BaseSequentialStream*) &SDU2, 2, true, false, 0, 0, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, UINT8_MAX,' % dev)  # noqa
+                    '#define HAL_%s_CONFIG {(BaseSequentialStream*) &SDU2, 2, true, %s0, 0, 0, 0, 0, 0, 0, 0, 2, UINT8_MAX,' % (dev, usb_dma_fields))  # noqa
                 if have_low_noise:
                     f.write('false}\n')
                 else:
@@ -1944,7 +1953,7 @@ INCLUDE common.ld
                 self.dual_USB_enabled = True
             elif dev.startswith('OTG'):
                 f.write(
-                    '#define HAL_%s_CONFIG {(BaseSequentialStream*) &SDU1, 1, true, false, 0, 0, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, UINT8_MAX,' % dev)  # noqa
+                    '#define HAL_%s_CONFIG {(BaseSequentialStream*) &SDU1, 1, true, %s0, 0, 0, 0, 0, 0, 0, 0, 0, UINT8_MAX,' % (dev, usb_dma_fields))  # noqa
                 if have_low_noise:
                     f.write('false}\n')
                 else:
@@ -1954,7 +1963,7 @@ INCLUDE common.ld
                 f.write(
                     "#define HAL_%s_CONFIG { (BaseSequentialStream*) &SD%u, %u, false, "
                     % (dev, n, n))
-                if self.mcu_series.startswith("STM32F1"):
+                if not uart_dma:
                     f.write("%s, %s, %s, %s, " % (tx_line, rx_line, rts_line, cts_line))
                 else:
                     f.write("STM32_%s_RX_DMA_CONFIG, STM32_%s_TX_DMA_CONFIG, %s, %s, %s, %s, " %
@@ -2577,7 +2586,12 @@ Please run: Tools/scripts/build_bootloaders.py %s
     def get_dma_exclude(self, periph_list):
         '''return list of DMA devices to exclude from DMA'''
         dma_exclude = set()
-        for p in self.dma_exclude_pattern:
+        patterns = self.dma_exclude_pattern[:]
+        mcu_defines = self.get_mcu_config('DEFINES', False) or {}
+        if 'HAL_UART_NODMA' in mcu_defines:
+            # no UART DMA support, keep the DMA streams for other peripherals
+            patterns += ['USART*', 'UART*']
+        for p in patterns:
             for periph in periph_list:
                 if fnmatch.fnmatch(periph, p):
                     dma_exclude.add(periph)
@@ -2844,7 +2858,8 @@ Please run: Tools/scripts/build_bootloaders.py %s
             if type.startswith('ADC'):
                 peripherals.append(type)
             if type.startswith('SDIO') or type.startswith('SDMMC'):
-                if not self.mcu_series.startswith("STM32H7"):
+                # the H7 and H5 SDMMC has its own DMA
+                if not self.mcu_series.startswith("STM32H7") and not self.mcu_series.startswith("STM32H5"):
                     peripherals.append(type)
             if type.startswith('TIM'):
                 if p.has_extra('RCIN'):

@@ -73,8 +73,30 @@ def can_share(periph, noshare_list):
 have_DMAMUX = False
 DMAMUX2_peripherals = []
 
+# the STM32H5 GPDMA has no DMAMUX, but any of its 16 channels can serve any
+# request, so channels are assigned like DMAMUX streams
+have_GPDMA = False
+
+# timers with a GPDMA update request on the STM32H5 (RM0481, GPDMA requests)
+GPDMA_H5_TIM_UP = ['TIM1_UP', 'TIM2_UP', 'TIM3_UP', 'TIM4_UP', 'TIM5_UP', 'TIM6_UP',
+                   'TIM7_UP', 'TIM8_UP', 'TIM15_UP', 'TIM16_UP', 'TIM17_UP']
+# timer capture/compare channels with a GPDMA request on the STM32H5, used
+# for bi-directional DShot input capture
+GPDMA_H5_TIM_CH = ['TIM%u_CH%u' % (t, c) for t in (1, 2, 3, 4, 5, 8) for c in range(1, 5)] + \
+                  ['TIM15_CH1', 'TIM16_CH1', 'TIM17_CH1']
+
+def gpdma_request(key):
+    '''return GPDMA request for H5'''
+    if key.startswith('TIM') and key.endswith('_UP'):
+        return 'STM32_DMA3_REQ_' + key + 'D'
+    if key.startswith('TIM'):
+        return 'STM32_DMA3_REQ_' + key.replace('_CH', '_CC')
+    return 'STM32_DMA3_REQ_' + key
+
 def dmamux_channel(key):
     '''return DMAMUX channel for H7'''
+    if have_GPDMA:
+        return gpdma_request(key)
     for p in DMAMUX2_peripherals:
         if key.find(p) != -1:
             return 'STM32_DMAMUX2_' + key
@@ -297,7 +319,7 @@ def forbidden_list(p, peripheral_list):
 def write_dma_header(f, peripheral_list, mcu_type, dma_exclude=[],
                      dma_priority='', dma_noshare=[], quiet=False):
     '''write out a DMA resolver header file'''
-    global dma_map, have_DMAMUX, has_bdshot
+    global dma_map, have_DMAMUX, have_GPDMA, has_bdshot
     timer_ch_periph = []
 
     if mcu_type.startswith('STM32H7'):
@@ -324,6 +346,12 @@ def write_dma_header(f, peripheral_list, mcu_type, dma_exclude=[],
     except ImportError:
         print("Unable to find module for MCU %s" % mcu_type)
         sys.exit(1)
+
+    have_GPDMA = mcu_type.startswith('STM32H5')
+    if have_GPDMA:
+        # not all timers have a GPDMA request
+        dma_exclude = dma_exclude + [p for p in peripheral_list if p.startswith('TIM') and
+                                     p not in GPDMA_H5_TIM_UP + GPDMA_H5_TIM_CH]
 
     if dma_map is None:
         have_DMAMUX = True
@@ -523,7 +551,7 @@ def write_dma_header(f, peripheral_list, mcu_type, dma_exclude=[],
                             continue
                         f.write("#define %-30s %s\n" %
                                 (chibios_dma_define_name(chkey)+'CHAN',
-                                chan.replace('_UP', '_CH{}'.format(ch))))
+                                dmamux_channel(chkey)))
                 break
 
     f.write("\n// Mask of DMA streams which are shared\n")
@@ -531,6 +559,14 @@ def write_dma_header(f, peripheral_list, mcu_type, dma_exclude=[],
         f.write("#define SHARED_DMA_MASK 0\n")
     else:
         f.write("#define SHARED_DMA_MASK (%s)\n" % '|'.join(sorted(list(shared_set))))
+
+    if have_GPDMA:
+        # the channels left can be taken by peripherals without a resolved channel
+        resolved_mask = 0
+        for (dma, stream) in stream_assign.keys():
+            resolved_mask |= 1 << ((dma - 1) * 8 + stream)
+        f.write("\n// Mask of GPDMA channels assigned above\n")
+        f.write("#define STM32_DMA3_RESOLVED_MASK 0x%04xU\n" % resolved_mask)
 
     # now generate UARTDriver.cpp DMA config lines
     f.write("\n\n// generated UART DMA configuration lines\n")
