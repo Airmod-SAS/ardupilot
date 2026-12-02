@@ -903,6 +903,9 @@ def build(bld):
     DSP_LIBS = {
         'cortex-m4' : 'libarm_cortexM4lf_math.a',
         'cortex-m7' : 'libarm_cortexM7lfdp_math.a',
+        # the Cortex-M4 build is binary compatible with ARMv8-M Mainline
+        # with DSP extension and FPv5-SP
+        'cortex-m33' : 'libarm_cortexM4lf_math.a',
     }
     if bld.env.CORTEX in DSP_LIBS:
         libname = DSP_LIBS[bld.env.CORTEX]
