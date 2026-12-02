@@ -59,6 +59,16 @@
 #include "ap_version.h"
 #undef FORCE_VERSION_H_INCLUDE
 
+// table-driven CRC for GET_CRC: the bitwise crc32_small() takes 1.8 s over the
+// 2 MB flash of a STM32H5, and Mission Planner waits 1 s for the reply
+#ifndef AP_BOOTLOADER_FAST_CRC_ENABLED
+#if defined(STM32H5)
+#define AP_BOOTLOADER_FAST_CRC_ENABLED 1
+#else
+#define AP_BOOTLOADER_FAST_CRC_ENABLED 0
+#endif
+#endif
+
 // bootloader flash update protocol.
 //
 // Command format:
@@ -920,7 +930,11 @@ bootloader(unsigned timeout)
                 {
                     bytes = flash_func_read_word(p);
                 }
+#if AP_BOOTLOADER_FAST_CRC_ENABLED
+                sum = crc_crc32(sum, (uint8_t *)&bytes, sizeof(bytes));
+#else
                 sum = crc32_small(sum, (uint8_t *)&bytes, sizeof(bytes));
+#endif
             }
 
             cout_word(sum);
