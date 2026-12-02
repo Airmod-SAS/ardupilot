@@ -914,7 +914,8 @@ char *strerror(int errnum)
 
 #undef SWITCH_ERROR
 
-    return NULL;
+    // never return NULL, callers print the result with %s
+    return const_cast<char *>("Unknown error");
 }
 
 #endif  // AP_FILESYSTEM_FATFS_ENABLED
