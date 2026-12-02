@@ -16,6 +16,7 @@
 #include "mcu_f4.h"
 #include "mcu_f7.h"
 #include "mcu_h7.h"
+#include "mcu_h5.h"
 #include "mcu_g4.h"
 #include "mcu_l4.h"
 

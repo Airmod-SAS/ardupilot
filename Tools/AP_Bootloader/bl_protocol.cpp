@@ -321,12 +321,17 @@ jump_to_app()
 #elif defined(STM32L4PLUS)
     rccDisableAPB1R1(~0);
     rccDisableAPB1R2(~0);
+#elif defined(STM32H5)
+    rccDisableAPB1L(~0);
+    rccDisableAPB1H(~0);
 #else
     rccDisableAPB1(~0);
 #endif
     rccDisableAPB2(~0);
 #if HAL_USE_SERIAL_USB == TRUE
-#if !STM32_OTG2_IS_OTG1
+#if defined(STM32H5)
+    rccResetUSB();
+#elif !STM32_OTG2_IS_OTG1
     rccResetOTG_FS();
 #endif
 #if defined(rccResetOTG_HS)
