@@ -339,6 +339,15 @@ private:
     static const uint16_t INVALID_ERPM = 0xffffU;
     static const uint16_t ZERO_ERPM = 0x0fffU;
 
+#if HAL_DSHOT_ENABLED
+#if defined(STM32H5)
+    // GPDMA channel
+    typedef const stm32_dma3_channel_t rcout_dma_t;
+#else
+    typedef const stm32_dma_stream_t rcout_dma_t;
+#endif
+#endif
+
     struct pwm_group {
         // only advanced timers can do high clocks needed for more than 400Hz
         bool advanced_timer;
@@ -368,7 +377,9 @@ private:
         uint32_t ch_mask;
         // mask of channels that are enabled and active
         uint32_t en_mask;
-        const stm32_dma_stream_t *dma;
+#if HAL_DSHOT_ENABLED
+        rcout_dma_t *dma;
+#endif
 #if AP_HAL_SHARED_DMA_ENABLED
         Shared_DMA *dma_handle;
 #endif
@@ -417,7 +428,7 @@ private:
         struct {
             uint16_t erpm[4];
             volatile bool enabled;
-            const stm32_dma_stream_t *ic_dma[4];
+            rcout_dma_t *ic_dma[4];
             uint16_t dma_tx_size; // save tx value from last read
             Shared_DMA *ic_dma_handle[4];
             uint8_t telem_tim_ch[4];
@@ -733,6 +744,9 @@ private:
     sysinterval_t calc_ticks_remaining(pwm_group &group, rcout_timer_t cycle_start_us, rcout_timer_t timeout_period_us, rcout_timer_t output_period_us);
     void dshot_collect_dma_locks(rcout_timer_t cycle_start_us, rcout_timer_t timeout_period_us, bool led_thread = false);
     static void dma_up_irq_callback(void *p, uint32_t flags);
+#if HAL_DSHOT_ENABLED
+    static rcout_dma_t *dma_up_alloc_I(pwm_group &group);
+#endif
     static void dma_unlock(virtual_timer_t*, void *p);
     void dma_cancel(pwm_group& group);
     bool mode_requires_dma(enum output_mode mode) const;

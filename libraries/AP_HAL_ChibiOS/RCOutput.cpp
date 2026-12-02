@@ -966,6 +966,28 @@ void RCOutput::print_group_setup_error(pwm_group &group, const char* error_strin
 #endif  // AP_HAVE_GCS_SEND_TEXT
 }
 
+#if HAL_DSHOT_ENABLED
+#if defined(STM32H5)
+// DMAR bursts are set up through stm32_tim_t, check its layout against CMSIS
+static_assert(offsetof(stm32_tim_t, DCR) == offsetof(TIM_TypeDef, DCR), "stm32_tim_t DCR offset");
+static_assert(offsetof(stm32_tim_t, DMAR) == offsetof(TIM_TypeDef, DMAR), "stm32_tim_t DMAR offset");
+#endif
+
+/*
+  allocate the DMA stream or channel of the TIMx_UP request of a group
+ */
+RCOutput::rcout_dma_t *RCOutput::dma_up_alloc_I(pwm_group &group)
+{
+#if defined(STM32H5)
+    // GPDMA: the stream ID is the channel index, the request is selected
+    // in send_pulses_DMAR()
+    return dma3ChannelAllocI(STM32_DMA3_MASK_STREAM(group.dma_up_stream_id), 10, dma_up_irq_callback, &group);
+#else
+    return dmaStreamAllocI(group.dma_up_stream_id, 10, dma_up_irq_callback, &group);
+#endif
+}
+#endif // HAL_DSHOT_ENABLED
+
 /*
   setup a group for DMA output at a given bitrate. The bit_width is
   the value for a pulse width in the DMA buffer for a full bit.
@@ -981,7 +1003,7 @@ bool RCOutput::setup_group_DMA(pwm_group &group, uint32_t bitrate, uint32_t bit_
     if (group.dma == nullptr) {
         // we don't do dma sharing in non advanced mode
         chSysLock();
-        group.dma = dmaStreamAllocI(group.dma_up_stream_id, 10, dma_up_irq_callback, &group);
+        group.dma = dma_up_alloc_I(group);
         chSysUnlock();
         if (group.dma == nullptr) {
             print_group_setup_error(group, "failed to allocate DMA");
@@ -1607,13 +1629,13 @@ __RAMFUNC__ void RCOutput::dshot_send_next_group(void* p)
 /*
   allocate DMA channel
  */
-#if AP_HAL_SHARED_DMA_ENABLED
+#if AP_HAL_SHARED_DMA_ENABLED && HAL_DSHOT_ENABLED
 void RCOutput::dma_allocate(Shared_DMA *ctx)
 {
     for (auto &group : pwm_group_list) {
         if (group.dma_handle == ctx && group.dma == nullptr) {
             chSysLock();
-            group.dma = dmaStreamAllocI(group.dma_up_stream_id, 10, dma_up_irq_callback, &group);
+            group.dma = dma_up_alloc_I(group);
 #if defined(STM32F1)
             if (group.pwm_started && group.dma_handle->is_shared()) {
                 /* Timer configured and started.*/
@@ -1621,7 +1643,9 @@ void RCOutput::dma_allocate(Shared_DMA *ctx)
                 group.pwm_drv->tim->DIER  = group.pwm_drv->config->dier & ~STM32_TIM_DIER_IRQ_MASK;
             }
 #endif
-#if STM32_DMA_SUPPORTS_DMAMUX
+#if defined(STM32H5)
+            // the GPDMA request is selected in send_pulses_DMAR()
+#elif STM32_DMA_SUPPORTS_DMAMUX
             if (group.dma) {
                 dmaSetRequestSource(group.dma, group.dma_up_channel);
             }
@@ -1639,7 +1663,11 @@ void RCOutput::dma_deallocate(Shared_DMA *ctx)
     for (auto &group : pwm_group_list) {
         if (group.dma_handle == ctx && group.dma != nullptr) {
             chSysLock();
+#if defined(STM32H5)
+            dma3ChannelFreeI(group.dma);
+#else
             dmaStreamFreeI(group.dma);
+#endif
 #if defined(STM32F1)
             // leaving the peripheral running on IOMCU plays havoc with the UART that is
             // also sharing this channel, we only turn it off rather than resetting so
@@ -1653,7 +1681,7 @@ void RCOutput::dma_deallocate(Shared_DMA *ctx)
         }
     }
 }
-#endif // AP_HAL_SHARED_DMA_ENABLED
+#endif // AP_HAL_SHARED_DMA_ENABLED && HAL_DSHOT_ENABLED
 
 /*
   create a DSHOT 16 bit packet. Based on prepareDshotPacket from betaflight
@@ -1889,6 +1917,21 @@ void RCOutput::send_pulses_DMAR(pwm_group &group, uint32_t buffer_length)
     TOGGLE_PIN_DEBUG(54);
 #endif
 
+#if defined(STM32H5)
+    stm32_cacheBufferFlush(group.dma_buffer, (buffer_length+31)&~31);
+    dma3ChannelSetSource(group.dma, group.dma_buffer);
+    dma3ChannelSetDestination(group.dma, &(group.pwm_drv->tim->DMAR));
+    // the GPDMA block size is in bytes
+    dma3ChannelSetTransactionSize(group.dma, buffer_length);
+    dma3ChannelSetMode(group.dma,
+                       STM32_DMA3_CCR_PRIO(3) | STM32_DMA3_CCR_TCIE | STM32_DMA3_CCR_DTEIE |
+                       STM32_DMA3_CCR_ULEIE | STM32_DMA3_CCR_USEIE,
+                       STM32_DMA3_CTR1_SDW_WORD | STM32_DMA3_CTR1_DDW_WORD | STM32_DMA3_CTR1_SINC |
+                       STM32_DMA3_CTR1_SAP_MEM | STM32_DMA3_CTR1_DAP_PER,
+                       // the timer, destination of the transfer, raises the request
+                       STM32_DMA3_CTR2_REQSEL(group.dma_up_channel) | STM32_DMA3_CTR2_DREQ,
+                       0U);
+#else
 #if STM32_DMA_SUPPORTS_DMAMUX
     dmaSetRequestSource(group.dma, group.dma_up_channel);
 #endif
@@ -1917,17 +1960,27 @@ void RCOutput::send_pulses_DMAR(pwm_group &group, uint32_t buffer_length)
 #endif
                      STM32_DMA_CR_MINC | STM32_DMA_CR_PL(3) |
                      STM32_DMA_CR_TEIE | STM32_DMA_CR_TCIE);
+#endif // STM32H5
 
     // setup for burst strided transfers into the timers 4 CCR registers
     const uint8_t ccr_ofs = offsetof(stm32_tim_t, CCR)/4;
     // burst address (BA) of the CCR register, burst length (BL) of 4 (0b11)
+#if defined(STM32H5)
+    // the H5 timers also select the event that starts a burst: update (DBSS = 1)
+    group.pwm_drv->tim->DCR = STM32_TIM_DCR_DBA(ccr_ofs) | STM32_TIM_DCR_DBL(3) | TIM_DCR_DBSS_0;
+#else
     group.pwm_drv->tim->DCR = STM32_TIM_DCR_DBA(ccr_ofs) | STM32_TIM_DCR_DBL(3);
+#endif
     group.dshot_state = DshotState::SEND_START;
 #ifdef HAL_GPIO_LINE_GPIO54
     TOGGLE_PIN_DEBUG(54);
 #endif
 
+#if defined(STM32H5)
+    dma3ChannelEnable(group.dma);
+#else
     dmaStreamEnable(group.dma);
+#endif
     // record when the transaction was started
     group.last_dmar_send_us = rcout_micros();
 #endif // HAL_DSHOT_ENABLED
@@ -1950,7 +2003,7 @@ __RAMFUNC__ void RCOutput::dma_unlock(virtual_timer_t* vt, void *p)
     chSysUnlockFromISR();
 }
 
-#ifndef HAL_WITH_BIDIR_DSHOT
+#if HAL_DSHOT_ENABLED && !defined(HAL_WITH_BIDIR_DSHOT)
 /*
   DMA interrupt handler. Used to mark DMA completed for DShot
  */
@@ -1958,7 +2011,11 @@ __RAMFUNC__ void RCOutput::dma_up_irq_callback(void *p, uint32_t flags)
 {
     pwm_group *group = (pwm_group *)p;
     chSysLockFromISR();
+#if defined(STM32H5)
+    dma3ChannelDisable(group->dma);
+#else
     dmaStreamDisable(group->dma);
+#endif
 #if HAL_SERIAL_ESC_COMM_ENABLED
     if (soft_serial_waiting()) {
         if (group->in_serial_dma) {
@@ -1982,17 +2039,28 @@ __RAMFUNC__ void RCOutput::dma_up_irq_callback(void *p, uint32_t flags)
  */
 void RCOutput::dma_cancel(pwm_group& group)
 {
+#if HAL_DSHOT_ENABLED
     if (group.dma == nullptr) {
         return;
     }
 
     chSysLock();
+#if defined(STM32H5)
+    dma3ChannelDisable(group.dma);
+#else
     dmaStreamDisable(group.dma);
+#endif
 #ifdef HAL_WITH_BIDIR_DSHOT
     if (group.ic_dma_enabled() && !group.has_shared_ic_up_dma()) {
+#if defined(STM32H5)
+        dma3ChannelDisable(group.bdshot.ic_dma[group.bdshot.curr_telem_chan]);
+#else
         dmaStreamDisable(group.bdshot.ic_dma[group.bdshot.curr_telem_chan]);
+#endif
     }
-#if STM32_DMA_SUPPORTS_DMAMUX
+#if defined(STM32H5)
+    // GPDMA: the UP request is selected again by the next send_pulses_DMAR()
+#elif STM32_DMA_SUPPORTS_DMAMUX
     // the DMA request source has been switched by the receive path, so reinstate the correct one
     if (group.dshot_state == DshotState::RECV_START && group.has_shared_ic_up_dma()) {
         dmaSetRequestSource(group.dma, group.dma_up_channel);
@@ -2012,6 +2080,7 @@ void RCOutput::dma_cancel(pwm_group& group)
     group.dshot_state = DshotState::IDLE;
     group.dshot_waiter = nullptr;
     chSysUnlock();
+#endif // HAL_DSHOT_ENABLED
 }
 
 /*
