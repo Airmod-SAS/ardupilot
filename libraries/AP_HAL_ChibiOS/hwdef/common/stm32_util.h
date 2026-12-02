@@ -70,7 +70,8 @@ uint32_t get_fattime(void);
 bool check_limit_flash_1M(void);
 
 // one-time programmable area
-#if defined(FLASH_OTP_BASE)
+// not on STM32H5: reading a virgin OTP word raises an ECC double error (NMI)
+#if defined(FLASH_OTP_BASE) && defined(FLASH_OTP_END)
 #define OTP_BASE FLASH_OTP_BASE
 #define OTP_SIZE (FLASH_OTP_END-FLASH_OTP_BASE)
 #elif defined(STM32F4)
@@ -105,7 +106,7 @@ void malloc_init(void);
   read mode of a pin. This allows a pin config to be read, changed and
   then written back
  */
-#if defined(STM32F7) || defined(STM32H7) || defined(STM32F4) || defined(STM32F3) || defined(STM32G4) || defined(STM32L4) ||defined(STM32L4PLUS)
+#if defined(STM32F7) || defined(STM32H7) || defined(STM32F4) || defined(STM32F3) || defined(STM32G4) || defined(STM32L4) ||defined(STM32L4PLUS) || defined(STM32H5)
 iomode_t palReadLineMode(ioline_t line);
 
 enum PalPushPull {
@@ -133,6 +134,9 @@ void set_rtc_backup(uint8_t idx, const uint32_t *v, uint8_t n);
 
 // get RTC backup registers starting at given idx
 void get_rtc_backup(uint8_t idx, uint32_t *v, uint8_t n);
+
+// copy the 96 bit unique device ID
+void stm32_get_udid(uint8_t udid[12]);
 
 void stm32_cacheBufferInvalidate(const void *p, size_t size);
 void stm32_cacheBufferFlush(const void *p, size_t size);

@@ -17,7 +17,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#if !defined(STM32H5)
 #include <stm32_dma.h>
+#endif
 #include <hrt.h>
 
 static int64_t utc_time_offset;
@@ -209,17 +211,35 @@ uint32_t get_fattime()
     return fattime;
 }
 
+/*
+  copy the 96 bit unique device ID. It is read a word at a time as
+  the STM32H5 read-only area holding it gives a bus fault on byte
+  reads
+ */
+void stm32_get_udid(uint8_t udid[12])
+{
+    const volatile uint32_t *src = (const volatile uint32_t *)UDID_START;
+    for (uint8_t i=0; i<3; i++) {
+        const uint32_t w = src[i];
+        memcpy(&udid[i*4], &w, sizeof(w));
+    }
+}
+
 #if AP_FASTBOOT_ENABLED
 
 // get RTC backup registers starting at given idx
 void get_rtc_backup(uint8_t idx, uint32_t *v, uint8_t n)
 {
+#if defined(STM32H5)
+    // TAMP registers need the RTC APB clock
+    RCC->APB3ENR |= RCC_APB3ENR_RTCAPBEN;
+#endif
     while (n--) {
 #if defined(STM32F1)
         (void)idx;
         __IO uint32_t *dr = (__IO uint32_t *)&BKP->DR1;
         *v++ = (dr[n/2]&0xFFFF) | (dr[n/2+1]<<16);
-#elif defined(STM32G4)
+#elif defined(STM32G4) || defined(STM32H5)
         *v++ = ((__IO uint32_t *)&TAMP->BKP0R)[idx++];
 #else
         *v++ = ((__IO uint32_t *)&RTC->BKP0R)[idx++];
@@ -235,7 +255,10 @@ void set_rtc_backup(uint8_t idx, const uint32_t *v, uint8_t n)
         RCC->BDCR |= STM32_RTCSEL;
         RCC->BDCR |= RCC_BDCR_RTCEN;
     }
-#ifdef PWR_CR_DBP
+#if defined(STM32H5)
+    RCC->APB3ENR |= RCC_APB3ENR_RTCAPBEN;
+    PWR->DBPCR |= PWR_DBPCR_DBP;
+#elif defined(PWR_CR_DBP)
     PWR->CR |= PWR_CR_DBP;
 #else
     PWR->CR1 |= PWR_CR1_DBP;
@@ -247,7 +270,7 @@ void set_rtc_backup(uint8_t idx, const uint32_t *v, uint8_t n)
         __IO uint32_t *dr = (__IO uint32_t *)&BKP->DR1;
         dr[n/2] =   (*v) & 0xFFFF;
         dr[n/2+1] = (*v) >> 16;
-#elif defined(STM32G4)
+#elif defined(STM32G4) || defined(STM32H5)
         ((__IO uint32_t *)&TAMP->BKP0R)[idx++] = *v++;
 #else
         ((__IO uint32_t *)&RTC->BKP0R)[idx++] = *v++;
@@ -350,7 +373,7 @@ void peripheral_power_enable(void)
 #endif
 }
 
-#if defined(STM32F7) || defined(STM32H7) || defined(STM32F4) || defined(STM32F3) || defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS)
+#if defined(STM32F7) || defined(STM32H7) || defined(STM32F4) || defined(STM32F3) || defined(STM32G4) || defined(STM32L4) || defined(STM32L4PLUS) || defined(STM32H5)
 /*
   read mode of a pin. This allows a pin config to be read, changed and
   then written back

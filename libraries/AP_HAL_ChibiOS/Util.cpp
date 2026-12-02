@@ -350,7 +350,7 @@ bool Util::get_system_id(char buf[50])
     uint8_t serialid[12];
     char board_name[24];
 
-    memcpy(serialid, (const void *)UDID_START, 12);
+    stm32_get_udid(serialid);
     // avoid board names greater than 23 chars (sizeof includes null char, so allow 24 bytes total)
     static_assert(sizeof(HAL_SHORT_BOARD_NAME) <= 24, "HAL_SHORT_BOARD_NAME must be 23 characters or less");
     strncpy(board_name, HAL_SHORT_BOARD_NAME, 23);
@@ -368,8 +368,10 @@ bool Util::get_system_id(char buf[50])
 
 bool Util::get_system_id_unformatted(uint8_t buf[], uint8_t &len)
 {
+    uint8_t serialid[12];
+    stm32_get_udid(serialid);
     len = MIN(12, len);
-    memcpy(buf, (const void *)UDID_START, len);
+    memcpy(buf, serialid, len);
     return true;
 }
 
