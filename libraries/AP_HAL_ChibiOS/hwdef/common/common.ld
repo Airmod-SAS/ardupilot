@@ -140,6 +140,18 @@ SECTIONS
         __main_thread_stack_end__ = .;
     } > PROCESS_STACK_RAM
 
+    /* Special section for GPDMA (STM32H5) link structures, it must not
+       exceed 64kB in size. Empty on MCUs without GPDMA.*/
+    .dma3 (NOLOAD) : ALIGN(16)
+    {
+        __dma3_base__ = .;
+        *(.dma3)
+        *(.dma3.*)
+        *(.bss.__dma3_*)
+        . = ALIGN(4);
+        __dma3_end__ = .;
+    } > ram0
+
     .data : ALIGN(4)
     {
         . = ALIGN(4);

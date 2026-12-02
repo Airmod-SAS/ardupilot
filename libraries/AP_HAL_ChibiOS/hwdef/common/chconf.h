@@ -154,6 +154,17 @@ extern "C" {
 #define PORT_INT_REQUIRED_STACK 128
 #endif
 
+/*
+  the ARMv8-M-ML port (STM32H5) defaults to a 16 byte idle thread
+  stack, against 64 for ARMv7-M. That leaves less than the 64 bytes
+  checked by check_stack_free() once the SysTick lockup detector,
+  which runs above the kernel priority, stacks an FPU exception frame
+  on the idle thread
+ */
+#if defined(STM32H5) && !defined(PORT_IDLE_THREAD_STACK_SIZE)
+#define PORT_IDLE_THREAD_STACK_SIZE 64
+#endif
+
 /**
  * @brief   Kernel hardening level.
  * @details This option is the level of functional-safety checks enabled
